@@ -9,6 +9,7 @@ __pycache__/
 Thumbs.db
 *.tmp
 *.log
+data/*
 
 # SQLite 在写入期间可能生成的临时文件
 data/*.db-shm
