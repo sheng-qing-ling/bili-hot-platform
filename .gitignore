@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+.pytest_cache/
+.ruff_cache/
+.streamlit/
+.DS_Store
+Thumbs.db
+*.tmp
+*.log
+
+# SQLite 在写入期间可能生成的临时文件
+data/*.db-shm
+data/*.db-wal
+data/*.db-journal

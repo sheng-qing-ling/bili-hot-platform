@@ -1,0 +1,13 @@
+# [fetchers] 是 Scrapling 官方 HTTP/浏览器 Fetcher 的运行依赖集合；
+# 本项目只调用 HTTP 模式的 Fetcher，不导入或启动任何浏览器，也无需执行浏览器安装命令。
+scrapling[fetchers]>=0.5.0,<0.6.0
+fastapi>=0.115.0,<0.116.0
+uvicorn>=0.30.0,<1.0.0
+pandas>=2.2.0,<4.0.0
+streamlit>=1.50.0,<2.0.0
+requests>=2.31.0,<3.0.0
+altair>=5.0.0,<7.0.0
+
+# 回归测试使用（运行项目本身不强制需要）
+httpx>=0.27.0,<1.0.0
+pytest>=8.0.0,<10.0.0
