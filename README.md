@@ -2,6 +2,10 @@
 
 **B站综合热门数据分析中台**课程大作业。项目按“采集层 → 存储层 → 加工层 → 后端服务层 → 前端展示层”组织，采集 B 站综合热门公开数据，写入 SQLite，使用 Pandas 加工派生指标，由 FastAPI 提供分析接口，最终用 Streamlit 展示看板。
 
+学号：2430511116
+
+姓名：李达盛
+
 ## 一、项目目录
 
 ```text
@@ -25,13 +29,13 @@ bili-hot-platform/
 
 ## 二、分层设计
 
-| 层次 | 文件 | 职责 |
-| --- | --- | --- |
-| 采集层 | `collector.py` | 通过 Scrapling 的 HTTP `Fetcher` 请求公开接口；识别 `v_voucher` 软风控并退避重试；重试耗尽后启用一次排行榜降级源；展平嵌套字段；保存 `raw.json`；按本地采集日清理旧数据并 `INSERT OR REPLACE` 写库 |
-| 存储层 | `db.py` | 统一 `data/bilibili.db` 路径，提供 `get_connection()`、`init_db()` 和查询索引 |
-| 加工层 | `processor.py` | 用 Pandas 计算点赞率、投币率、收藏率、弹幕密度、时长分箱和标题文本特征；只 `UPDATE` 派生列 |
-| 后端服务层 | `api.py` | FastAPI 分析接口、Pydantic 响应模型、排序字段白名单、`/docs` 文档 |
-| 前端展示层 | `dashboard.py` | 只用 `requests` 调用 FastAPI，展示指标卡、筛选器、Altair 图表和 `st.dataframe` 明细，不导入 `sqlite3` 或 `db` |
+| 层次       | 文件           | 职责                                                                                                                                                                                               |
+| ---------- | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 采集层     | `collector.py` | 通过 Scrapling 的 HTTP `Fetcher` 请求公开接口；识别 `v_voucher` 软风控并退避重试；重试耗尽后启用一次排行榜降级源；展平嵌套字段；保存 `raw.json`；按本地采集日清理旧数据并 `INSERT OR REPLACE` 写库 |
+| 存储层     | `db.py`        | 统一 `data/bilibili.db` 路径，提供 `get_connection()`、`init_db()` 和查询索引                                                                                                                      |
+| 加工层     | `processor.py` | 用 Pandas 计算点赞率、投币率、收藏率、弹幕密度、时长分箱和标题文本特征；只 `UPDATE` 派生列                                                                                                         |
+| 后端服务层 | `api.py`       | FastAPI 分析接口、Pydantic 响应模型、排序字段白名单、`/docs` 文档                                                                                                                                  |
+| 前端展示层 | `dashboard.py` | 只用 `requests` 调用 FastAPI，展示指标卡、筛选器、Altair 图表和 `st.dataframe` 明细，不导入 `sqlite3` 或 `db`                                                                                      |
 
 ## 三、快速开始
 
@@ -76,16 +80,16 @@ python -m pip install -r requirements.txt
 
 常用参数：
 
-| 命令 | 作用 |
-| --- | --- |
-| `python run.py` | 先采集并加工，再启动 FastAPI（8000）和 Streamlit（8501） |
-| `python run.py --prepare-only` | 只执行采集和加工，不启动服务 |
-| `python run.py --refresh` | 兼容旧命令；默认已每次采集，行为与不带该参数相同 |
-| `python run.py --refresh --prepare-only` | 兼容旧命令，仍执行采集和加工后退出 |
-| `python run.py --date 2026-12-22 --prepare-only` | 以指定日期标记采集并加工，用于模拟跨天测试 |
-| `python run.py --no-browser` | 启动服务但不自动打开浏览器 |
-| `python run.py --api-port 8001 --dashboard-port 8502` | 使用自定义端口启动 |
-| `python run.py --host 0.0.0.0 --no-browser` | 允许局域网访问（按需使用） |
+| 命令                                                  | 作用                                                     |
+| ----------------------------------------------------- | -------------------------------------------------------- |
+| `python run.py`                                       | 先采集并加工，再启动 FastAPI（8000）和 Streamlit（8501） |
+| `python run.py --prepare-only`                        | 只执行采集和加工，不启动服务                             |
+| `python run.py --refresh`                             | 兼容旧命令；默认已每次采集，行为与不带该参数相同         |
+| `python run.py --refresh --prepare-only`              | 兼容旧命令，仍执行采集和加工后退出                       |
+| `python run.py --date 2026-12-22 --prepare-only`      | 以指定日期标记采集并加工，用于模拟跨天测试               |
+| `python run.py --no-browser`                          | 启动服务但不自动打开浏览器                               |
+| `python run.py --api-port 8001 --dashboard-port 8502` | 使用自定义端口启动                                       |
+| `python run.py --host 0.0.0.0 --no-browser`           | 允许局域网访问（按需使用）                               |
 
 默认访问地址为看板 <http://127.0.0.1:8501>、接口文档 <http://127.0.0.1:8000/docs>。若端口已被占用，`run.py` 会在启动前给出占用提示和换端口示例，不会强行结束已有进程。`run.py` 会把看板的 `BILI_API_BASE` 自动指向它启动的 API 地址，无需手工设置环境变量。
 
@@ -234,17 +238,17 @@ python collector.py --date 2026-12-22
 
 ### 派生列
 
-| 列 | 计算规则 |
-| --- | --- |
-| `like_rate` | `likes / views`，`views = 0` 时为 `NULL` |
-| `coin_rate` | `coins / views`，`views = 0` 时为 `NULL` |
-| `fav_rate` | `favorites / views`，`views = 0` 时为 `NULL` |
-| `danmaku_density` | `danmaku / duration_sec`，`duration_sec = 0` 时为 `NULL` |
-| `duration_bin` | 左闭右开：`[0,180)` → `<3min`；`[180,600)` → `3-10min`；`[600,1800)` → `10-30min`；`[1800,+∞)` → `>30min` |
-| `title_len` | 标题字符串长度（包含标题中的标点和空格） |
-| `has_question` | 标题是否包含 `?` 或 `？`，是 1 否 0 |
-| `has_number` | 标题是否包含数字字符，是 1 否 0 |
-| `has_pronoun` | 标题是否包含“你”“我”“他”之一，是 1 否 0 |
+| 列                | 计算规则                                                                                                  |
+| ----------------- | --------------------------------------------------------------------------------------------------------- |
+| `like_rate`       | `likes / views`，`views = 0` 时为 `NULL`                                                                  |
+| `coin_rate`       | `coins / views`，`views = 0` 时为 `NULL`                                                                  |
+| `fav_rate`        | `favorites / views`，`views = 0` 时为 `NULL`                                                              |
+| `danmaku_density` | `danmaku / duration_sec`，`duration_sec = 0` 时为 `NULL`                                                  |
+| `duration_bin`    | 左闭右开：`[0,180)` → `<3min`；`[180,600)` → `3-10min`；`[600,1800)` → `10-30min`；`[1800,+∞)` → `>30min` |
+| `title_len`       | 标题字符串长度（包含标题中的标点和空格）                                                                  |
+| `has_question`    | 标题是否包含 `?` 或 `？`，是 1 否 0                                                                       |
+| `has_number`      | 标题是否包含数字字符，是 1 否 0                                                                           |
+| `has_pronoun`     | 标题是否包含“你”“我”“他”之一，是 1 否 0                                                                   |
 
 `processor.py` 使用参数化 `UPDATE videos SET ... WHERE bvid = ?` 仅更新派生列，保留全部原始字段。加工前调用 `init_db()`，因此对尚未建库的空环境也可安全运行并返回 0。
 
@@ -252,14 +256,14 @@ python collector.py --date 2026-12-22
 
 基础地址：`http://localhost:8000`。所有接口每次请求都新读 SQLite，并通过 `_load_videos()` 只读取 `crawl_date = MAX(crawl_date)` 的最新一天数据；无数据时列表接口返回 `[]`，`/api/summary` 返回计数 0、均值 `null`、`data_date: null`。
 
-| 方法与路径 | 查询参数 | 说明与返回字段 |
-| --- | --- | --- |
-| `GET /api/summary` | 无 | `total_videos`、`avg_views`、`avg_like_rate`、`avg_coin_rate`、`up_count`、`data_date`；均值忽略空值，UP 主数按有效 `up_mid` 去重，`data_date` 取最新非空 `crawl_date`，全空时为 `null` |
-| `GET /api/by-partition` | `partition` 可选、`min_views` 默认 0 | 返回 `partition`、`video_count`、`avg_views`、`avg_like_rate`、`avg_duration_sec` 列表；默认按平均播放降序 |
-| `GET /api/up-ranking` | `limit` 默认 10，范围 1-100 | 返回 `up_name`、`up_mid`、`video_count`（上榜次数）、`avg_views`；按上榜次数、平均播放降序 |
-| `GET /api/videos` | `partition`、`min_views`、`sort_by` 默认 `views`、`sort_order` 默认 `desc`、`limit` 默认 50（1-500） | 返回最新一天 `videos` 表全部 43 列的明细列表；先筛选，再按白名单字段稳定排序，最后截取 `limit` |
-| `GET /api/duration-partition` | `partition`、`min_views` | 返回完整的时长分箱 × 分区网格：`duration_bin`、`partition`、`video_count`、`avg_views`、`avg_like_rate`；无视频的格子计数为 0 |
-| `GET /api/rcmd-comparison` | 无 | 扩展分析：按 `rcmd_reason_type = 3` 筛选“高点赞标注”组，与“其他视频”比较视频数、平均播放、平均点赞率、平均投币率、平均收藏率 |
+| 方法与路径                    | 查询参数                                                                                             | 说明与返回字段                                                                                                                                                                          |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/summary`            | 无                                                                                                   | `total_videos`、`avg_views`、`avg_like_rate`、`avg_coin_rate`、`up_count`、`data_date`；均值忽略空值，UP 主数按有效 `up_mid` 去重，`data_date` 取最新非空 `crawl_date`，全空时为 `null` |
+| `GET /api/by-partition`       | `partition` 可选、`min_views` 默认 0                                                                 | 返回 `partition`、`video_count`、`avg_views`、`avg_like_rate`、`avg_duration_sec` 列表；默认按平均播放降序                                                                              |
+| `GET /api/up-ranking`         | `limit` 默认 10，范围 1-100                                                                          | 返回 `up_name`、`up_mid`、`video_count`（上榜次数）、`avg_views`；按上榜次数、平均播放降序                                                                                              |
+| `GET /api/videos`             | `partition`、`min_views`、`sort_by` 默认 `views`、`sort_order` 默认 `desc`、`limit` 默认 50（1-500） | 返回最新一天 `videos` 表全部 43 列的明细列表；先筛选，再按白名单字段稳定排序，最后截取 `limit`                                                                                          |
+| `GET /api/duration-partition` | `partition`、`min_views`                                                                             | 返回完整的时长分箱 × 分区网格：`duration_bin`、`partition`、`video_count`、`avg_views`、`avg_like_rate`；无视频的格子计数为 0                                                           |
+| `GET /api/rcmd-comparison`    | 无                                                                                                   | 扩展分析：按 `rcmd_reason_type = 3` 筛选“高点赞标注”组，与“其他视频”比较视频数、平均播放、平均点赞率、平均投币率、平均收藏率                                                            |
 
 ### 分区口径
 
@@ -312,15 +316,15 @@ curl "http://localhost:8000/api/rcmd-comparison"
 
 `dashboard.py` 不导入 `sqlite3`、`db` 或 `collector`，不直接打开数据库，也不在前端写 `groupby` 统计分析；所有统计数字来自 FastAPI：
 
-| 页面区域 | 使用的接口 | 展示内容 |
-| --- | --- | --- |
-| 顶部指标卡 | `/api/summary` | 视频总数、平均播放、平均点赞率、平均投币率、上榜 UP 主数；指标卡下方展示 `data_date` 数据日期或未知提示 |
-| 侧边栏 | `/api/by-partition` | 分区下拉选项；另有播放量下限、排序字段、排序方向 |
-| 分区表现 | `/api/by-partition` | 各分区平均播放量横向柱状图、各分区平均点赞率对比图 |
-| 时长 × 分区 | `/api/duration-partition` | Altair 热力图，单元格显示视频数，悬停显示平均播放和点赞率 |
-| UP 主排行 | `/api/up-ranking` | 上榜次数 Top10 横向柱状图 |
-| 延伸分析 | `/api/rcmd-comparison` | 折叠面板中的“高点赞标注 vs 其他视频”互动率对比表 |
-| 视频明细 | `/api/videos` | 经筛选、排序的视频列表：标题、UP 主、分区、播放量、点赞率、投币率、收藏率、时长、时长分箱、推荐理由、B 站链接 |
+| 页面区域    | 使用的接口                | 展示内容                                                                                                      |
+| ----------- | ------------------------- | ------------------------------------------------------------------------------------------------------------- |
+| 顶部指标卡  | `/api/summary`            | 视频总数、平均播放、平均点赞率、平均投币率、上榜 UP 主数；指标卡下方展示 `data_date` 数据日期或未知提示       |
+| 侧边栏      | `/api/by-partition`       | 分区下拉选项；另有播放量下限、排序字段、排序方向                                                              |
+| 分区表现    | `/api/by-partition`       | 各分区平均播放量横向柱状图、各分区平均点赞率对比图                                                            |
+| 时长 × 分区 | `/api/duration-partition` | Altair 热力图，单元格显示视频数，悬停显示平均播放和点赞率                                                     |
+| UP 主排行   | `/api/up-ranking`         | 上榜次数 Top10 横向柱状图                                                                                     |
+| 延伸分析    | `/api/rcmd-comparison`    | 折叠面板中的“高点赞标注 vs 其他视频”互动率对比表                                                              |
+| 视频明细    | `/api/videos`             | 经筛选、排序的视频列表：标题、UP 主、分区、播放量、点赞率、投币率、收藏率、时长、时长分箱、推荐理由、B 站链接 |
 
 排序字段下拉映射为：播放量 `views`、点赞率 `like_rate`、投币率 `coin_rate`、收藏率 `fav_rate`、弹幕密度 `danmaku_density`、点赞数 `likes`、投币数 `coins`、收藏数 `favorites`、发布时间 `pubdate_ts`。
 
