@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import json
 import logging
 import random
@@ -61,6 +62,7 @@ VIDEO_COLUMNS: tuple[str, ...] = (
     "copyright",
     "source",
     "crawl_time",
+    "crawl_date",
 )
 
 INSERT_VIDEO_SQL = (
@@ -82,9 +84,15 @@ class SoftRiskError(CollectionError):
 
 
 def _utc_now() -> str:
-    """返回带时区的 UTC ISO 时间字符串。"""
+    """返回本地带时区的 ISO 时间字符串（函数名保留以兼容旧调用）。"""
 
-    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return datetime.now().astimezone().isoformat(timespec="seconds")
+
+
+def _local_today() -> str:
+    """返回本地日期 YYYY-MM-DD。"""
+
+    return datetime.now().astimezone().date().isoformat()
 
 
 def _as_int(value: Any, default: int | None = 0) -> int | None:
@@ -153,6 +161,7 @@ def extract_video(
     item: Any,
     source: str,
     crawl_time: str,
+    crawl_date: str,
 ) -> dict[str, Any] | None:
     """把一条接口数据防御性展平为 videos 表的一行；缺少 bvid 时返回 None。"""
 
@@ -215,6 +224,7 @@ def extract_video(
         "copyright": _as_int(item.get("copyright"), 0),
         "source": source,
         "crawl_time": crawl_time,
+        "crawl_date": crawl_date,
     }
 
 
@@ -329,6 +339,7 @@ def _polite_pause() -> float:
 
 def collect_videos(
     raw_document: dict[str, Any] | None = None,
+    crawl_date: str | None = None,
 ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """采集热门 1-3 页；热门页重试耗尽时仅启用一次排行榜降级源。
 
@@ -336,12 +347,15 @@ def collect_videos(
     原始响应。返回 (待入库视频行, 原始响应文档)。
     """
 
+    if crawl_date is None:
+        crawl_date = _local_today()
     crawl_time = _utc_now()
     document: dict[str, Any] = raw_document if raw_document is not None else {}
     document.clear()
     document.update(
         {
             "crawl_time": crawl_time,
+            "crawl_date": crawl_date,
             "primary_url": PRIMARY_URL,
             "fallback_url": FALLBACK_URL,
             "fallback_used": False,
@@ -416,7 +430,7 @@ def collect_videos(
     skipped = 0
     for source, items in collected_groups:
         for item in items:
-            row = extract_video(item, source, crawl_time)
+            row = extract_video(item, source, crawl_time, crawl_date)
             if row is None:
                 skipped += 1
                 continue
@@ -445,34 +459,95 @@ def save_raw(raw_document: Mapping[str, Any], raw_path: Path = RAW_PATH) -> None
     LOGGER.info("原始响应已保存：%s", path)
 
 
-def write_videos(rows: Sequence[Mapping[str, Any]], db_path: Path = DB_PATH) -> int:
-    """用 INSERT OR REPLACE 按 bvid 幂等写入原始字段，返回提交的记录数。"""
+def write_videos(
+    rows: Sequence[Mapping[str, Any]],
+    db_path: Path = DB_PATH,
+    crawl_date: str | None = None,
+) -> tuple[int, int]:
+    """在同一事务内清理非本次采集日的数据并写入，返回 (清理条数, 写入条数)。
+
+    同一 crawl_date 的已有行会保留，因此同一天多次采集会得到并集，同 bvid
+    由 INSERT OR REPLACE 以最新一次覆盖。rows 为空时不删任何数据。
+    """
 
     if not rows:
-        LOGGER.warning("没有可写入数据库的视频记录")
-        return 0
+        LOGGER.warning("没有可写入数据库的视频记录，保留现有数据且不执行清理")
+        return 0, 0
+
+    if crawl_date is None:
+        crawl_date = _local_today()
 
     init_db(db_path)
     values = [tuple(row.get(column) for column in VIDEO_COLUMNS) for row in rows]
-    with closing(get_connection(db_path)) as connection, connection:
-        connection.executemany(INSERT_VIDEO_SQL, values)
-    LOGGER.info("写入 videos 表 %d 条（可能包含同 bvid 的覆盖写入）", len(values))
-    return len(values)
+    try:
+        with closing(get_connection(db_path)) as connection, connection:
+            before_count = connection.execute("SELECT COUNT(*) FROM videos").fetchone()[
+                0
+            ]
+            connection.execute("DELETE FROM videos WHERE crawl_date < ?", (crawl_date,))
+            # --date 允许模拟未来日期；这些未来日期的模拟记录同样不属于本次
+            # 采集日，若保留会被接口的 MAX(crawl_date) 选中，因此在同一事务清理。
+            connection.execute("DELETE FROM videos WHERE crawl_date > ?", (crawl_date,))
+            remaining_count = connection.execute(
+                "SELECT COUNT(*) FROM videos"
+            ).fetchone()[0]
+            cleaned = before_count - remaining_count
+            connection.executemany(INSERT_VIDEO_SQL, values)
+        # 退出 connection 上下文时已提交；发生 sqlite3.Error 时由上下文回滚。
+    except sqlite3.Error:
+        LOGGER.exception("写入 videos 表失败，事务已回滚，现有数据保持不变")
+        raise
+
+    LOGGER.info(
+        "清理旧数据 %d 条，写入 videos 表 %d 条（crawl_date=%s）",
+        cleaned,
+        len(values),
+        crawl_date,
+    )
+    return cleaned, len(values)
 
 
-def main() -> int:
+def _validated_crawl_date(value: str | None) -> str | None:
+    """校验命令行日期参数必须为严格的 YYYY-MM-DD，None 表示使用本地今天。"""
+
+    if value is None:
+        return None
+    try:
+        parsed = datetime.strptime(value, "%Y-%m-%d").date()
+    except ValueError as exc:
+        raise ValueError("日期必须为 YYYY-MM-DD 格式") from exc
+    if parsed.isoformat() != value:
+        raise ValueError("日期必须为 YYYY-MM-DD 格式")
+    return value
+
+
+def main(argv: Sequence[str] | None = None) -> int:
     """命令行入口：采集、保存 raw.json、写入 SQLite。"""
 
+    parser = argparse.ArgumentParser(description="采集 B 站综合热门公开数据")
+    parser.add_argument(
+        "--date",
+        default=None,
+        metavar="YYYY-MM-DD",
+        help="采集日期标记，默认使用本地今天；可用于模拟跨天测试",
+    )
+    args = parser.parse_args(argv)
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s | %(levelname)s | %(name)s | %(message)s",
     )
+    try:
+        crawl_date = _validated_crawl_date(args.date)
+    except ValueError as exc:
+        LOGGER.error("--date 参数非法：%s（收到 %r）", exc, args.date)
+        return 2
+
     LOGGER.info("开始采集 B 站综合热门（第 1-%d 页，每页 %d 条）", MAX_PAGES, PAGE_SIZE)
     raw_document: dict[str, Any] = {}
     exit_code = 0
     rows: list[dict[str, Any]] = []
     try:
-        rows, raw_document = collect_videos(raw_document)
+        rows, raw_document = collect_videos(raw_document, crawl_date=crawl_date)
     except CollectionError:
         LOGGER.exception("采集失败；已收到的原始响应仍会尝试保存，方便排查")
         exit_code = 1
@@ -486,12 +561,18 @@ def main() -> int:
     if exit_code:
         return exit_code
 
+    if not rows:
+        LOGGER.warning("采集成功但没有有效视频记录，保留现有数据，不执行清理")
     try:
-        written = write_videos(rows)
+        cleaned, written = write_videos(rows, crawl_date=crawl_date)
     except sqlite3.Error:
         LOGGER.exception("写入 SQLite 失败")
         return 1
-    LOGGER.info("采集层执行完成，写入 %d 条。下一步请运行 python processor.py", written)
+    LOGGER.info(
+        "采集层执行完成，清理旧数据 %d 条，写入 %d 条。下一步请运行 python processor.py",
+        cleaned,
+        written,
+    )
     return 0
 
 

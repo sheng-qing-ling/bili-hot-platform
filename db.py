@@ -49,6 +49,7 @@ CREATE TABLE IF NOT EXISTS videos (
     copyright         INTEGER,
     source            TEXT,
     crawl_time        TEXT,
+    crawl_date        TEXT NOT NULL DEFAULT '',
     like_rate         REAL,
     coin_rate         REAL,
     fav_rate          REAL,
@@ -68,6 +69,7 @@ CREATE INDEX IF NOT EXISTS idx_videos_partition_v2 ON videos(partition_v2);
 CREATE INDEX IF NOT EXISTS idx_videos_up_mid ON videos(up_mid);
 CREATE INDEX IF NOT EXISTS idx_videos_views ON videos(views);
 CREATE INDEX IF NOT EXISTS idx_videos_pubdate_ts ON videos(pubdate_ts);
+CREATE INDEX IF NOT EXISTS idx_videos_crawl_date ON videos(crawl_date);
 """
 
 
@@ -83,11 +85,21 @@ def get_connection(db_path: Path = DB_PATH) -> sqlite3.Connection:
 
 
 def init_db(db_path: Path = DB_PATH) -> None:
-    """建表并创建查询索引；重复调用是幂等的。"""
+    """建表、为旧表补 crawl_date 列并创建索引；重复调用是幂等的。"""
 
     path = Path(db_path).expanduser().resolve()
     with closing(get_connection(path)) as connection:
         connection.executescript(CREATE_VIDEOS_SQL)
+        columns = {
+            row[1] for row in connection.execute("PRAGMA table_info(videos)").fetchall()
+        }
+        if "crawl_date" not in columns:
+            # SQLite 给已有表新增 NOT NULL 列时必须提供 DEFAULT，旧数据默认空字符串。
+            connection.execute(
+                "ALTER TABLE videos ADD COLUMN crawl_date TEXT NOT NULL DEFAULT ''"
+            )
+            LOGGER.info("已为旧 videos 表补充 crawl_date 列，原数据保持不变")
+        # crawl_date 索引必须在补列之后创建，否则旧表执行索引语句会报列不存在。
         connection.executescript(CREATE_INDEXES_SQL)
         connection.commit()
     LOGGER.info("SQLite 数据库已初始化：%s", path)

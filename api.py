@@ -41,6 +41,7 @@ class SummaryResponse(BaseModel):
     avg_like_rate: float | None = None
     avg_coin_rate: float | None = None
     up_count: int
+    data_date: str | None = None
 
 
 class PartitionStat(BaseModel):
@@ -119,7 +120,11 @@ def _load_videos(db_path: Path | None = None) -> pd.DataFrame:
     path = Path(db_path) if db_path is not None else Path(DB_PATH)
     init_db(path)
     with closing(get_connection(path)) as connection:
-        return pd.read_sql_query("SELECT * FROM videos", connection)
+        return pd.read_sql_query(
+            "SELECT * FROM videos WHERE crawl_date = "
+            "(SELECT MAX(crawl_date) FROM videos)",
+            connection,
+        )
 
 
 def _prepare_videos(
@@ -221,16 +226,24 @@ def get_summary() -> SummaryResponse:
             avg_like_rate=None,
             avg_coin_rate=None,
             up_count=0,
+            data_date=None,
         )
 
     valid_up_mid = _numeric_column(work, "up_mid")
     up_count = int(valid_up_mid[valid_up_mid > 0].nunique())
+    data_date: str | None = None
+    if "crawl_date" in work.columns and not work.empty:
+        dates = work["crawl_date"].dropna().astype(str)
+        dates = dates[dates.ne("")]
+        if not dates.empty:
+            data_date = str(dates.max())
     return SummaryResponse(
         total_videos=len(work),
         avg_views=_rounded(work["_views_num"].mean(), 2),
         avg_like_rate=_rounded(work["_like_rate_num"].mean()),
         avg_coin_rate=_rounded(work["_coin_rate_num"].mean()),
         up_count=up_count,
+        data_date=data_date,
     )
 
 

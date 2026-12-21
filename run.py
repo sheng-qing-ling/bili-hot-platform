@@ -81,11 +81,11 @@ def _child_environment() -> dict[str, str]:
     return environment
 
 
-def _run_step(script: Path, label: str) -> None:
+def _run_step(script: Path, label: str, extra_args: Sequence[str] = ()) -> None:
     """以当前 Python 解释器运行采集或加工脚本，失败时中断启动。"""
 
     LOGGER.info("开始%s：%s", label, script.name)
-    command = [sys.executable, str(script)]
+    command = [sys.executable, str(script), *extra_args]
     try:
         result = subprocess.run(
             command,
@@ -102,24 +102,51 @@ def _run_step(script: Path, label: str) -> None:
     LOGGER.info("%s完成", label)
 
 
-def prepare_data(refresh: bool = False, db_path: Path | None = None) -> None:
-    """按数据库状态准备数据；refresh=True 时无条件重新采集并加工。"""
+def _has_existing_data(db_path: Path) -> bool:
+    """只读检查 videos 表是否存在且非空；查询失败时视为没有数据。"""
+
+    path = Path(db_path)
+    if not path.is_file():
+        return False
+    try:
+        uri = f"{path.resolve().as_uri()}?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=2.0)) as connection:
+            has_table = connection.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'videos'"
+            ).fetchone()
+            if has_table is None:
+                return False
+            total = connection.execute("SELECT COUNT(*) FROM videos").fetchone()[0]
+            return bool(total > 0)
+    except sqlite3.Error as exc:
+        LOGGER.warning("只读检查现有数据失败（%s）：%s；视为没有数据", path, exc)
+        return False
+
+
+def prepare_data(
+    refresh: bool = False,
+    db_path: Path | None = None,
+    date: str | None = None,
+) -> None:
+    """每次启动都采集并加工；refresh 保留仅为兼容旧命令，不再改变行为。
+
+    采集失败但库中已有数据时继续启动；无现有数据时重新抛出 StartupError。
+    """
 
     path = Path(db_path) if db_path is not None else DB_PATH
-    state = "collect" if refresh else database_state(path)
-    if state == "ready":
-        LOGGER.info("数据库已包含完整数据，跳过采集与加工")
-        return
+    state = database_state(path)
+    LOGGER.info("当前数据库状态：%s；每次启动都会采集最新数据", state)
+    collector_args = ["--date", date] if date else []
+    try:
+        _run_step(COLLECTOR_SCRIPT, "采集数据", extra_args=collector_args)
+    except StartupError as exc:
+        if _has_existing_data(path):
+            LOGGER.warning("采集失败原因：%s", exc)
+            LOGGER.warning("采集失败，将使用现有数据继续启动；看板会显示当前数据日期")
+        else:
+            raise
 
-    if state == "collect":
-        LOGGER.info("数据库为空、不存在或无法读取，开始采集并加工")
-        _run_step(COLLECTOR_SCRIPT, "采集数据")
-        _run_step(PROCESSOR_SCRIPT, "加工数据")
-    elif state == "process":
-        LOGGER.info("检测到原始数据尚未完整加工，只运行 Pandas 加工")
-        _run_step(PROCESSOR_SCRIPT, "加工数据")
-    else:
-        raise StartupError(f"未知的数据库状态：{state}")
+    _run_step(PROCESSOR_SCRIPT, "加工数据")
 
     if database_state(path) != "ready":
         raise StartupError(
@@ -149,6 +176,7 @@ def build_parser() -> argparse.ArgumentParser:
         epilog=(
             "常用示例：\n"
             "  python run.py                        # 自动检查数据并启动两个服务\n"
+            "  python run.py --date 2026-12-22    # 模拟指定日期采集\n"
             "  python run.py --refresh              # 强制重新采集、加工后启动\n"
             "  python run.py --prepare-only         # 只准备数据，不启动服务\n"
             "  python run.py --refresh --prepare-only\n"
@@ -187,6 +215,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-browser",
         action="store_true",
         help="启动成功后不自动打开浏览器",
+    )
+    parser.add_argument(
+        "--date",
+        default=None,
+        help="透传给 collector.py 的 --date，格式 YYYY-MM-DD；不传则使用本地今天",
     )
     return parser
 
@@ -453,13 +486,13 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     try:
         if args.prepare_only:
-            prepare_data(refresh=args.refresh)
+            prepare_data(refresh=args.refresh, date=args.date)
             LOGGER.info("数据准备完成。")
             return 0
 
         # 先检查端口，避免端口被占用时仍花时间采集；serve 内还会再次检查。
         ensure_ports_free(host, args.api_port, args.dashboard_port)
-        prepare_data(refresh=args.refresh)
+        prepare_data(refresh=args.refresh, date=args.date)
         return serve(
             host=host,
             api_port=args.api_port,

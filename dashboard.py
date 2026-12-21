@@ -189,6 +189,11 @@ def _render_metrics(summary: dict[str, Any]) -> None:
     columns[3].metric("平均投币率", _format_percent(summary.get("avg_coin_rate")))
     columns[4].metric("上榜 UP 主数", f"{int(summary.get('up_count', 0)):,}")
     st.caption("指标卡为全量口径；下方图表与明细会随左侧筛选条件更新。")
+    data_date = summary.get("data_date")
+    if data_date:
+        st.caption(f"数据日期：{data_date}（采集层按本地日期清理旧数据）")
+    else:
+        st.caption("数据日期：未知（尚未采集或 crawl_date 为空）")
 
 
 def _render_rcmd_comparison(rcmd_rows: Any) -> None:

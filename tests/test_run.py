@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import socket
 import subprocess
 import sys
@@ -55,33 +56,62 @@ def test_database_state_handles_corrupt_database(tmp_path: Path) -> None:
     assert run.database_state(corrupt) == "collect"
 
 
-@pytest.mark.parametrize(
-    ("refresh", "states", "expected"),
-    [
-        (False, ["ready"], []),
-        (False, ["process", "ready"], [run.PROCESSOR_SCRIPT]),
-        (
-            False,
-            ["collect", "ready"],
-            [run.COLLECTOR_SCRIPT, run.PROCESSOR_SCRIPT],
-        ),
-        (True, ["ready"], [run.COLLECTOR_SCRIPT, run.PROCESSOR_SCRIPT]),
-    ],
-)
-def test_prepare_data_runs_only_required_steps(
-    monkeypatch: pytest.MonkeyPatch,
-    refresh: bool,
-    states: list[str],
-    expected: list[Path],
+@pytest.mark.parametrize("refresh", [False, True])
+def test_prepare_data_always_collects_and_processes_even_when_ready(
+    monkeypatch: pytest.MonkeyPatch, refresh: bool
 ) -> None:
-    remaining = iter(states)
+    states = iter(["ready", "ready"])
+    calls: list[tuple[Path, list[str]]] = []
+    monkeypatch.setattr(run, "database_state", lambda _path=None: next(states))
+
+    def fake_step(script: Path, _label: str, extra_args: tuple[str, ...] = ()) -> None:
+        calls.append((script, list(extra_args)))
+
+    monkeypatch.setattr(run, "_run_step", fake_step)
+
+    run.prepare_data(refresh=refresh, db_path=Path("unused.db"), date="2026-12-22")
+
+    assert calls == [
+        (run.COLLECTOR_SCRIPT, ["--date", "2026-12-22"]),
+        (run.PROCESSOR_SCRIPT, []),
+    ]
+
+
+def test_prepare_data_collector_failure_with_existing_data_continues(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     calls: list[Path] = []
-    monkeypatch.setattr(run, "database_state", lambda _path=None: next(remaining))
-    monkeypatch.setattr(run, "_run_step", lambda script, _label: calls.append(script))
+    monkeypatch.setattr(run, "database_state", lambda _path=None: "ready")
+    monkeypatch.setattr(run, "_has_existing_data", lambda _path: True)
 
-    run.prepare_data(refresh=refresh, db_path=Path("unused.db"))
+    def fake_step(script: Path, _label: str, extra_args: tuple[str, ...] = ()) -> None:
+        if script == run.COLLECTOR_SCRIPT:
+            raise run.StartupError("模拟断网")
+        calls.append(script)
 
-    assert calls == expected
+    monkeypatch.setattr(run, "_run_step", fake_step)
+    caplog.set_level(logging.WARNING, logger="run")
+
+    run.prepare_data(db_path=Path("unused.db"))
+
+    assert calls == [run.PROCESSOR_SCRIPT]
+    assert "采集失败，将使用现有数据继续启动；看板会显示当前数据日期" in caplog.text
+
+
+def test_prepare_data_collector_failure_without_existing_data_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def fake_step(script: Path, _label: str, extra_args: tuple[str, ...] = ()) -> None:
+        if script == run.COLLECTOR_SCRIPT:
+            raise run.StartupError("模拟断网")
+        raise AssertionError("采集失败且无旧数据时不应继续加工")
+
+    monkeypatch.setattr(run, "database_state", lambda _path=None: "collect")
+    monkeypatch.setattr(run, "_has_existing_data", lambda _path: False)
+    monkeypatch.setattr(run, "_run_step", fake_step)
+
+    with pytest.raises(run.StartupError, match="模拟断网"):
+        run.prepare_data(db_path=Path("unused.db"))
 
 
 def test_prepare_data_fails_if_database_still_incomplete(
@@ -89,20 +119,55 @@ def test_prepare_data_fails_if_database_still_incomplete(
 ) -> None:
     states = iter(["process", "process"])
     monkeypatch.setattr(run, "database_state", lambda _path=None: next(states))
-    monkeypatch.setattr(run, "_run_step", lambda _script, _label: None)
+    monkeypatch.setattr(run, "_run_step", lambda *_args, **_kwargs: None)
 
     with pytest.raises(run.StartupError, match="派生列不完整"):
         run.prepare_data(db_path=Path("unused.db"))
 
 
-def test_run_step_raises_on_nonzero_exit(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        run.subprocess,
-        "run",
-        lambda *_args, **_kwargs: SimpleNamespace(returncode=1),
-    )
+def test_run_step_passes_extra_args_and_raises_on_nonzero_exit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    def fake_run(command: list[str], **kwargs: Any) -> SimpleNamespace:
+        captured["command"] = command
+        captured["kwargs"] = kwargs
+        return SimpleNamespace(returncode=1)
+
+    monkeypatch.setattr(run.subprocess, "run", fake_run)
     with pytest.raises(run.StartupError, match="退出码 1"):
-        run._run_step(run.COLLECTOR_SCRIPT, "采集数据")
+        run._run_step(
+            run.COLLECTOR_SCRIPT, "采集数据", extra_args=["--date", "2026-12-22"]
+        )
+    assert captured["command"] == [
+        sys.executable,
+        str(run.COLLECTOR_SCRIPT),
+        "--date",
+        "2026-12-22",
+    ]
+    assert captured["kwargs"]["cwd"] == run.BASE_DIR
+
+
+def test_has_existing_data_checks_real_table_without_creating_file(
+    tmp_path: Path,
+) -> None:
+    missing = tmp_path / "missing.db"
+    assert run._has_existing_data(missing) is False
+    assert not missing.exists()
+
+    empty = tmp_path / "empty.db"
+    init_db(empty)
+    assert run._has_existing_data(empty) is False
+    with closing(get_connection(empty)) as connection, connection:
+        connection.execute(
+            "INSERT INTO videos (bvid, title) VALUES ('BV1check000001', '检查')"
+        )
+    assert run._has_existing_data(empty) is True
+
+    corrupt = tmp_path / "corrupt.db"
+    corrupt.write_text("not sqlite", encoding="utf-8")
+    assert run._has_existing_data(corrupt) is False
 
 
 def test_parser_defaults_and_custom_ports() -> None:
@@ -114,6 +179,7 @@ def test_parser_defaults_and_custom_ports() -> None:
     assert defaults.refresh is False
     assert defaults.prepare_only is False
     assert defaults.no_browser is False
+    assert defaults.date is None
 
     options = parser.parse_args(
         [
@@ -126,6 +192,8 @@ def test_parser_defaults_and_custom_ports() -> None:
             "--refresh",
             "--prepare-only",
             "--no-browser",
+            "--date",
+            "2026-12-22",
         ]
     )
     assert options.host == "0.0.0.0"
@@ -134,6 +202,7 @@ def test_parser_defaults_and_custom_ports() -> None:
     assert options.refresh is True
     assert options.prepare_only is True
     assert options.no_browser is True
+    assert options.date == "2026-12-22"
 
     for invalid in ("0", "65536", "not-a-port"):
         with pytest.raises(SystemExit):
@@ -185,11 +254,11 @@ def test_stop_processes_terminates_child() -> None:
 
 
 def test_main_prepare_only_skips_serve(monkeypatch: pytest.MonkeyPatch) -> None:
-    prepared: list[bool] = []
+    prepared: list[tuple[bool, str | None]] = []
     monkeypatch.setattr(
         run,
         "prepare_data",
-        lambda refresh=False, db_path=None: prepared.append(refresh),
+        lambda refresh=False, db_path=None, date=None: prepared.append((refresh, date)),
     )
 
     def fail_serve(**_kwargs: Any) -> int:
@@ -197,5 +266,54 @@ def test_main_prepare_only_skips_serve(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(run, "serve", fail_serve)
 
-    assert run.main(["--prepare-only", "--refresh"]) == 0
-    assert prepared == [True]
+    assert run.main(["--prepare-only", "--refresh", "--date", "2026-12-22"]) == 0
+    assert prepared == [(True, "2026-12-22")]
+
+
+def test_main_normal_branch_checks_ports_then_passes_date(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[Any] = []
+    monkeypatch.setattr(
+        run,
+        "ensure_ports_free",
+        lambda *_args: events.append("ports"),
+    )
+    monkeypatch.setattr(
+        run,
+        "prepare_data",
+        lambda refresh=False, db_path=None, date=None: events.append(
+            ("prepare", refresh, date)
+        ),
+    )
+
+    def fake_serve(**kwargs: Any) -> int:
+        events.append(("serve", kwargs))
+        return 0
+
+    monkeypatch.setattr(run, "serve", fake_serve)
+
+    exit_code = run.main(
+        [
+            "--date",
+            "2026-12-22",
+            "--api-port",
+            "8001",
+            "--dashboard-port",
+            "8502",
+            "--no-browser",
+        ]
+    )
+
+    assert exit_code == 0
+    assert events[0] == "ports"
+    assert events[1] == ("prepare", False, "2026-12-22")
+    assert events[2] == (
+        "serve",
+        {
+            "host": "127.0.0.1",
+            "api_port": 8001,
+            "dashboard_port": 8502,
+            "no_browser": True,
+        },
+    )
