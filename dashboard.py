@@ -196,6 +196,221 @@ def _render_metrics(summary: dict[str, Any]) -> None:
         st.caption("数据日期：未知（尚未采集或 crawl_date 为空）")
 
 
+def _render_partition_section(by_partition: Any) -> None:
+    """分区表现：图表默认在前，格式化表格在第二个页签。"""
+
+    if by_partition is None:
+        st.info("分区统计暂不可用，请检查后端后重试。")
+        return
+    if not by_partition:
+        st.info("当前筛选条件下暂无分区统计。")
+        return
+
+    frame = pd.DataFrame(by_partition)
+    display = pd.DataFrame(
+        {
+            "排名": range(1, len(frame) + 1),
+            "分区": frame["partition"].fillna("未知分区").astype(str),
+            "视频数": pd.to_numeric(frame["video_count"], errors="coerce")
+            .fillna(0)
+            .astype(int),
+            "平均播放量": frame["avg_views"].map(_format_count),
+            "平均点赞率": frame["avg_like_rate"].map(_format_percent),
+            "平均时长": frame["avg_duration_sec"].map(_format_duration),
+        }
+    )
+
+    tab_chart, tab_table = st.tabs(["📊 图", "📋 表"])
+    with tab_chart:
+        chart_left, chart_right = st.columns(2)
+        with chart_left:
+            st.markdown("#### 各分区平均播放量")
+            views_frame = frame.copy()
+            views_frame["avg_views"] = pd.to_numeric(
+                views_frame["avg_views"], errors="coerce"
+            )
+            st.altair_chart(
+                _make_bar_chart(
+                    views_frame,
+                    "partition",
+                    "avg_views",
+                    "分区",
+                    "平均播放量",
+                    ".3~s",
+                    "#4C78A8",
+                ),
+                width="stretch",
+            )
+        with chart_right:
+            st.markdown("#### 各分区平均点赞率")
+            rate_frame = frame.copy()
+            rate_frame["avg_like_rate"] = pd.to_numeric(
+                rate_frame["avg_like_rate"], errors="coerce"
+            )
+            rate_frame = rate_frame.dropna(subset=["avg_like_rate"])
+            if not rate_frame.empty:
+                st.altair_chart(
+                    _make_bar_chart(
+                        rate_frame,
+                        "partition",
+                        "avg_like_rate",
+                        "分区",
+                        "平均点赞率",
+                        ".1%",
+                        "#E45756",
+                    ),
+                    width="stretch",
+                )
+            else:
+                st.info("当前筛选条件下暂无有效点赞率数据。")
+
+    with tab_table:
+        st.dataframe(
+            display,
+            hide_index=True,
+            width="stretch",
+            column_config={
+                "排名": st.column_config.NumberColumn(width="small", format="%d"),
+                "分区": st.column_config.TextColumn(width="medium"),
+                "视频数": st.column_config.NumberColumn(width="small", format="%d"),
+                "平均播放量": st.column_config.TextColumn(width="small"),
+                "平均点赞率": st.column_config.TextColumn(width="small"),
+                "平均时长": st.column_config.TextColumn(width="small"),
+            },
+        )
+        st.caption("按平均播放量降序排列；分区口径为一级大类，缺失时回退到新版二级分区。")
+
+
+def _render_duration_section(duration_rows: Any) -> None:
+    """时长分箱 × 分区：热力图默认在前，格式化表格在第二个页签。"""
+
+    if duration_rows is None:
+        st.info("时长分箱数据暂不可用，请检查后端后重试。")
+        return
+    if not duration_rows:
+        st.info("当前筛选条件下暂无时长分箱数据。")
+        return
+
+    frame = pd.DataFrame(duration_rows)
+    frame["video_count"] = (
+        pd.to_numeric(frame["video_count"], errors="coerce").fillna(0).astype(int)
+    )
+
+    table_frame = frame.copy()
+    table_frame["_bin_order"] = pd.Categorical(
+        table_frame["duration_bin"],
+        categories=list(DURATION_BIN_ORDER),
+        ordered=True,
+    )
+    table_frame = table_frame.sort_values(
+        ["partition", "_bin_order"], kind="mergesort"
+    ).reset_index(drop=True)
+
+    display = pd.DataFrame(
+        {
+            "分区": table_frame["partition"].fillna("未知分区").astype(str),
+            "时长分箱": table_frame["duration_bin"].astype(str),
+            "视频数": table_frame["video_count"],
+            "平均播放量": table_frame["avg_views"].map(_format_count),
+            "平均点赞率": table_frame["avg_like_rate"].map(_format_percent),
+        }
+    )
+
+    tab_chart, tab_table = st.tabs(["📊 图", "📋 表"])
+    with tab_chart:
+        st.altair_chart(_make_heatmap(frame), width="stretch")
+        st.caption("色块内数字为该分区、该时长分箱的视频数；颜色越深表示视频越多。")
+
+    with tab_table:
+        st.dataframe(
+            display,
+            hide_index=True,
+            width="stretch",
+            column_config={
+                "分区": st.column_config.TextColumn(width="medium"),
+                "时长分箱": st.column_config.TextColumn(width="small"),
+                "视频数": st.column_config.NumberColumn(width="small", format="%d"),
+                "平均播放量": st.column_config.TextColumn(width="small"),
+                "平均点赞率": st.column_config.TextColumn(width="small"),
+            },
+        )
+        st.caption("按分区、时长分箱顺序排列；无视频的格子保留为 0。")
+
+
+def _render_up_ranking(up_ranking: Any) -> None:
+    """UP 主上榜 Top10：柱状图默认在前，中文化表格在第二个页签。"""
+
+    st.subheader("UP 主上榜 Top10")
+    if up_ranking is None:
+        st.info("UP 主上榜数据暂不可用，请检查后端后重试。")
+        return
+    if not up_ranking:
+        st.info("暂无 UP 主上榜数据。")
+        return
+
+    frame = pd.DataFrame(up_ranking)
+    if "up_mid" in frame.columns:
+        up_mid_num = pd.to_numeric(frame["up_mid"], errors="coerce")
+    else:
+        up_mid_num = pd.Series([None] * len(frame), index=frame.index)
+
+    def _space_link(value: Any) -> str:
+        if _missing(value) or float(value) <= 0:
+            return ""
+        return f"https://space.bilibili.com/{int(float(value))}"
+
+    display = pd.DataFrame(
+        {
+            "排名": range(1, len(frame) + 1),
+            "UP 主": frame["up_name"].fillna("未知UP主").astype(str),
+            "上榜视频数": pd.to_numeric(frame["video_count"], errors="coerce")
+            .fillna(0)
+            .astype(int),
+            "平均播放量": frame["avg_views"].map(_format_count),
+            "UP 主主页": up_mid_num.map(_space_link),
+        }
+    )
+
+    tab_chart, tab_table = st.tabs(["📊 图", "📋 表"])
+    with tab_chart:
+        up_frame = frame.copy()
+        up_frame["video_count"] = pd.to_numeric(
+            up_frame["video_count"], errors="coerce"
+        ).fillna(0)
+        st.altair_chart(
+            _make_bar_chart(
+                up_frame,
+                "up_name",
+                "video_count",
+                "UP 主",
+                "上榜视频数",
+                ".0f",
+                "#F58518",
+            ),
+            width="stretch",
+        )
+
+    with tab_table:
+        st.dataframe(
+            display,
+            hide_index=True,
+            width="stretch",
+            column_config={
+                "排名": st.column_config.NumberColumn(width="small", format="%d"),
+                "UP 主": st.column_config.TextColumn(width="medium"),
+                "上榜视频数": st.column_config.NumberColumn(
+                    width="small", format="%d"
+                ),
+                "平均播放量": st.column_config.TextColumn(width="small"),
+                "UP 主主页": st.column_config.LinkColumn(
+                    display_text="打开主页", width="small"
+                ),
+            },
+        )
+
+    st.caption("UP 主排行按当前采集批次全量统计，不受侧边栏分区和播放量筛选影响。")
+
+
 def _render_rcmd_comparison(rcmd_rows: Any) -> None:
     with st.expander("延伸分析：被标注“高点赞”的视频互动率是否更高？", expanded=False):
         st.caption(
@@ -210,7 +425,7 @@ def _render_rcmd_comparison(rcmd_rows: Any) -> None:
         table = pd.DataFrame(rcmd_rows)
         display = pd.DataFrame(
             {
-                "分组": table["group"].fillna("未知"),
+                "分组": table["group"].fillna("未知").astype(str),
                 "视频数": pd.to_numeric(table["video_count"], errors="coerce")
                 .fillna(0)
                 .astype(int),
@@ -220,7 +435,19 @@ def _render_rcmd_comparison(rcmd_rows: Any) -> None:
                 "平均收藏率": table["avg_fav_rate"].map(_format_percent),
             }
         )
-        st.dataframe(display, hide_index=True, width="stretch")
+        st.dataframe(
+            display,
+            hide_index=True,
+            width="stretch",
+            column_config={
+                "分组": st.column_config.TextColumn(width="medium"),
+                "视频数": st.column_config.NumberColumn(width="small", format="%d"),
+                "平均播放": st.column_config.TextColumn(width="small"),
+                "平均点赞率": st.column_config.TextColumn(width="small"),
+                "平均投币率": st.column_config.TextColumn(width="small"),
+                "平均收藏率": st.column_config.TextColumn(width="small"),
+            },
+        )
 
 
 def _build_detail_frame(videos: list[dict[str, Any]]) -> pd.DataFrame:
@@ -327,91 +554,12 @@ def main() -> None:
     filter_summary = "；".join(part for part in (left_detail, right_detail) if part)
     if filter_summary:
         st.caption(f"当前筛选：{filter_summary}")
-
-    chart_left, chart_right = st.columns(2)
-    with chart_left:
-        st.markdown("#### 各分区平均播放量")
-        if by_partition:
-            partition_frame = pd.DataFrame(by_partition)
-            partition_frame["avg_views"] = pd.to_numeric(
-                partition_frame["avg_views"], errors="coerce"
-            )
-            st.altair_chart(
-                _make_bar_chart(
-                    partition_frame,
-                    "partition",
-                    "avg_views",
-                    "分区",
-                    "平均播放量",
-                    ".3~s",
-                    "#4C78A8",
-                ),
-                width="stretch",
-            )
-        elif by_partition is not None:
-            st.info("当前筛选条件下暂无分区统计。")
-
-    with chart_right:
-        st.markdown("#### 各分区平均点赞率")
-        if by_partition:
-            partition_frame = pd.DataFrame(by_partition)
-            partition_frame["avg_like_rate"] = pd.to_numeric(
-                partition_frame["avg_like_rate"], errors="coerce"
-            )
-            rate_frame = partition_frame.dropna(subset=["avg_like_rate"]).copy()
-            if not rate_frame.empty:
-                st.altair_chart(
-                    _make_bar_chart(
-                        rate_frame,
-                        "partition",
-                        "avg_like_rate",
-                        "分区",
-                        "平均点赞率",
-                        ".1%",
-                        "#E45756",
-                    ),
-                    width="stretch",
-                )
-            else:
-                st.info("当前筛选条件下暂无有效点赞率数据。")
-        elif by_partition is not None:
-            st.info("当前筛选条件下暂无分区统计。")
+    _render_partition_section(by_partition)
 
     st.subheader("时长分箱 × 分区")
-    if duration_rows:
-        duration_frame = pd.DataFrame(duration_rows)
-        duration_frame["video_count"] = (
-            pd.to_numeric(duration_frame["video_count"], errors="coerce")
-            .fillna(0)
-            .astype(int)
-        )
-        st.altair_chart(_make_heatmap(duration_frame), width="stretch")
-        st.caption("色块内数字为该分区、该时长分箱的视频数；颜色越深表示视频越多。")
-    elif duration_rows is not None:
-        st.info("当前筛选条件下暂无时长分箱数据。")
+    _render_duration_section(duration_rows)
 
-    st.subheader("UP 主上榜 Top10")
-    if up_ranking:
-        up_frame = pd.DataFrame(up_ranking)
-        up_frame["video_count"] = pd.to_numeric(
-            up_frame["video_count"], errors="coerce"
-        ).fillna(0)
-        st.altair_chart(
-            _make_bar_chart(
-                up_frame,
-                "up_name",
-                "video_count",
-                "UP 主",
-                "上榜视频数",
-                ".0f",
-                "#F58518",
-            ),
-            width="stretch",
-        )
-        st.caption("UP 主排行按当前采集批次全量统计，不受侧边栏分区和播放量筛选影响。")
-    elif up_ranking is not None:
-        st.info("暂无 UP 主上榜数据。")
-
+    _render_up_ranking(up_ranking)
     _render_rcmd_comparison(rcmd_rows)
 
     st.subheader("视频明细")
